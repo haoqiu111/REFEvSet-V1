@@ -24,8 +24,9 @@ class RotorTokens:
         self.frames_dir = frames_dir
         self.classes = classes or CLASSES
         L = int(win_s * bins_per_s)
+        self.L, self.win_s = L, win_s
         sum_w2 = 0.375 * L
-        toks, attrs, meta = [], [], []
+        toks, attrs, meta, nev, frs, tst = [], [], [], [], [], []
         for fi, f in enumerate(self.files):
             z = np.load(f.path)
             t = z["tokens"][..., :2].astype(np.float32)  # (N,P,O,2)
@@ -37,11 +38,17 @@ class RotorTokens:
                 s = s[:, :, :max_order_bins]
             toks.append(s.astype(np.float16))
             attrs.append(z["attrs"].astype(np.float32))
+            # events per token (patch, window): attrs[..., 0] = log(mean count per bin + 1e-4)
+            nev.append(np.clip((np.exp(lm) - 1e-4) * L, 0, None).astype(np.float32))
+            frs.append(z["f_r"].astype(np.float32)); tst.append(z["t_start_s"].astype(np.float32))
             rm, em = f.ref_mask(), f.eval_mask()
             for i in range(N):
                 meta.append((fi, self.classes.index(f.label), f.view, f.rpm, int(rm[i]), int(em[i])))
         self.tokens = np.concatenate(toks)
         self.attrs = np.concatenate(attrs)
+        self.nev = np.concatenate(nev)            # (N, P) events of the patch in the window
+        self.f_r = np.concatenate(frs)            # (N,) tracked shaft frequency of the window
+        self.t_start = np.concatenate(tst)        # (N,) window start inside its recording, seconds
         self.sub = None
         if frames_dir:  # sub-patch event images: (N, P, 2, 8, 8) log1p counts (2x2-binned pixels inside each 16x16 patch)
             subs = []

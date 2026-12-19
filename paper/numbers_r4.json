@@ -1,0 +1,33 @@
+{
+ "holm": {
+  "lindiff": 1.0,
+  "concat": 1.0,
+  "zscore": 0.0527,
+  "ratioonly": 1.0,
+  "noref": 0.0371,
+  "nowhiten": 0.2051,
+  "pmaonly": 1.0,
+  "mil": 1.0,
+  "deepsets": 1.0,
+  "global": 0.1162,
+  "griddrop": 0.1562,
+  "nomix": 1.0,
+  "keep1": 1.0,
+  "noxy": 1.0,
+  "fixhz": 1.0,
+  "o64": 1.0,
+  "align": 0.5879,
+  "dann": 1.0,
+  "g2m20": 1.0
+ },
+ "n_holm": 19,
+ "spearman_all": -0.52,
+ "spearman_all_p": 0.027,
+ "n_all": 18,
+ "spearman_set": -0.32,
+ "spearman_set_p": 0.23,
+ "n_set": 16,
+ "pump_hoa_noxy": 0.431,
+ "pump_hoa_ctrl": 0.439,
+ "pump_hoa_r1v2_s012": 0.439
+}

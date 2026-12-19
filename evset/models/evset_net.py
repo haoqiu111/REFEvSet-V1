@@ -43,8 +43,9 @@ class MAB(nn.Module):
         self.ln2 = nn.LayerNorm(d)
         self.ff = nn.Sequential(nn.Linear(d, 2 * d), nn.GELU(), nn.Dropout(dropout), nn.Linear(2 * d, d))
 
-    def forward(self, q, kv, need_weights=False):
-        a, w = self.attn(q, kv, kv, need_weights=need_weights, average_attn_weights=True)
+    def forward(self, q, kv, need_weights=False, kpm=None):
+        # kpm: (B, n_keys) bool, True = key is ignored (token outside the validity range / padding)
+        a, w = self.attn(q, kv, kv, need_weights=need_weights, average_attn_weights=True, key_padding_mask=kpm)
         h = self.ln1(q + a)
         h = self.ln2(h + self.ff(h))
         return (h, w) if need_weights else h
@@ -57,8 +58,8 @@ class ISAB(nn.Module):
         self.mab1 = MAB(d, heads, dropout)
         self.mab2 = MAB(d, heads, dropout)
 
-    def forward(self, x):
-        h = self.mab1(self.I.expand(x.shape[0], -1, -1), x)
+    def forward(self, x, kpm=None):
+        h = self.mab1(self.I.expand(x.shape[0], -1, -1), x, kpm=kpm)
         return self.mab2(x, h)
 
 
@@ -68,8 +69,8 @@ class PMA(nn.Module):
         self.S = nn.Parameter(torch.randn(1, k, d) / math.sqrt(d))
         self.mab = MAB(d, heads, dropout)
 
-    def forward(self, x, need_weights=False):
-        return self.mab(self.S.expand(x.shape[0], -1, -1), x, need_weights=need_weights)
+    def forward(self, x, need_weights=False, kpm=None):
+        return self.mab(self.S.expand(x.shape[0], -1, -1), x, need_weights=need_weights, kpm=kpm)
 
 
 class SubPatchEncoder(nn.Module):
@@ -127,10 +128,17 @@ class EvSetNet(nn.Module):
         self.ln_in = nn.LayerNorm(d)
         self.isabs = nn.ModuleList([ISAB(d, m, heads, dropout) for _ in range(n_isab)])
         self.pma = PMA(d, 1, heads, dropout)
+        if agg in ("deepsets", "global"):   # C4: mean / max pooling of the token embeddings + MLP (no attention)
+            self.ds_head = nn.Sequential(nn.LayerNorm(2 * d), nn.Linear(2 * d, d), nn.GELU(), nn.Dropout(dropout), nn.Linear(d, n_classes))
+        if agg == "mil":                     # C4: attention-based multiple-instance pooling (one gated attention weight per token)
+            self.mil_v = nn.Linear(d, d // 2); self.mil_u = nn.Linear(d, d // 2); self.mil_w = nn.Linear(d // 2, 1)
         self.head = nn.Sequential(nn.LayerNorm(d), nn.Linear(d, d), nn.GELU(), nn.Dropout(dropout), nn.Linear(d, n_classes))
         self.gain = nn.Sequential(nn.Linear(d, d // 2), nn.GELU(), nn.Linear(d // 2, 1))
 
-    def forward(self, x, a, r, return_maps=False, sub=None):
+    def forward(self, x, a, r, return_maps=False, sub=None, mask=None, mix=None):
+        """mask: (B, P) bool, True = valid token (None = all valid).
+        mix: optional (perm, lam) for mixup of the pooled embedding z (manifold mixup, 'embed' mode)."""
+        kpm = None if mask is None else ~mask
         h = self.enc(x)
         if self.use_attr:
             h = h + self.attr(a)
@@ -145,16 +153,52 @@ class EvSetNet(nn.Module):
             h = h * (1 + g[:, None]) + b[:, None]
         h = self.ln_in(h)
         if self.agg == "grid":
+            if mask is not None:   # revision (audit): patch dropout for the grid ablation, dropped patches -> zero embedding
+                h = h * mask[..., None].to(h.dtype)
+                if getattr(self, "grid_rescale", False):   # second audit (12-15): inverted dropout, same activation scale in training and test
+                    h = h / mask.to(h.dtype).mean(1).clamp(min=1e-3)[:, None, None]
             z = self.grid_agg(h)
             logits = self.grid_head(z)
             if return_maps:
                 return logits, z, None, None
             return logits, z
+        if self.agg == "global":   # C4: one token = the order spectrum averaged over all (valid) patches -> 1-D CNN -> MLP
+            return self._global(x, a, mask, return_maps)
+        if self.agg in ("deepsets", "mil"):
+            mf = None if mask is None else mask[..., None].to(h.dtype)
+            if self.agg == "deepsets":
+                mean = h.mean(1) if mf is None else (h * mf).sum(1) / mf.sum(1).clamp(min=1)
+                mx = h.amax(1) if mf is None else h.masked_fill(mf == 0, -1e4).amax(1)
+                z = torch.cat([mean, mx], -1); logits = self.ds_head(z); w = None
+            else:
+                s = self.mil_w(torch.tanh(self.mil_v(h)) * torch.sigmoid(self.mil_u(h)))[..., 0]
+                if mask is not None:
+                    s = s.masked_fill(~mask, -1e4)
+                w = s.float().softmax(1).to(h.dtype); z = (h * w[..., None]).sum(1)
+                if mix is not None:
+                    z = mix[1] * z + (1 - mix[1]) * z[mix[0]]
+                logits = self.head(z)
+            return (logits, z, w, None) if return_maps else (logits, z)
         for blk in self.isabs:
-            h = blk(h)
-        pooled, w = self.pma(h, need_weights=True)
+            h = blk(h, kpm=kpm)
+        pooled, w = self.pma(h, need_weights=True, kpm=kpm)
         z = pooled[:, 0]
+        if mix is not None:
+            z = mix[1] * z + (1 - mix[1]) * z[mix[0]]
         logits = self.head(z)
         if return_maps:
             return logits, z, w[:, 0], self.gain(h)[..., 0]
         return logits, z
+
+    def _global(self, x, a, mask, return_maps):
+        if mask is None:
+            xg = x.mean(1, keepdim=True); ag = a.mean(1, keepdim=True)
+        else:
+            mf = mask[..., None].to(x.dtype); n = mf.sum(1, keepdim=True).clamp(min=1)
+            xg = (x * mf[..., None]).sum(1, keepdim=True) / n[..., None]; ag = (a * mf).sum(1, keepdim=True) / n
+        h = self.enc.net(xg[:, 0].transpose(1, 2))   # (B, d, O/8)
+        z = torch.cat([h.mean(-1), h.amax(-1)], -1)
+        if self.use_attr:
+            z = z + self.attr(ag[:, 0]).repeat(1, 2)
+        logits = self.ds_head(z)
+        return (logits, z, None, None) if return_maps else (logits, z)
