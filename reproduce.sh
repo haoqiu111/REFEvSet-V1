@@ -9,15 +9,16 @@
 #   6 cross-device + tail queue (sub-patch tokens, CNN on LOVO / CS, no-reference ablations, Pump seeds) + set-vs-grid,
 #     fixed-Hz ablations and the cost table
 #   7 tables / figures / evaluations
-#   8 same-protocol re-implementations of prior paradigms (run_sota*.sh), in-domain references, comparison table / figure,
-#     verification of every reported number
+#   8 same-protocol re-implementations of prior paradigms (run_sota*.sh), in-domain references, comparison table / figure
+#   9 strict-protocol revision experiments (causal caches, 10-seed benchmark, session-confound controls, strict ablations
+#     and perturbations, local bearing-order test, Figs. 3–6, and verification of the revised tables via verify_r4.py)
 # Environment: PY (Python interpreter, default "python"), EVSET_DATA (XJTU-DV root, default ./data/XJTU-DV),
 #              EVSET_LDV (Beam LDV text files, default $EVSET_DATA/Beam_LDV). See docs/DATA.md.
-# To re-verify the shipped results without any training: python scripts/verify_results.py
+# To re-verify the revised manuscript numbers without any training: python scripts/verify_r4.py
 cd "$(dirname "$0")"
 PY="${PY:-python}"
 export PYTHONIOENCODING=utf-8
-FROM=${1:-0}; TO=${2:-8}
+FROM=${1:-0}; TO=${2:-9}
 mkdir -p cache outputs figures
 stage() { [ "$1" -ge "$FROM" ] && [ "$1" -le "$TO" ]; }
 if stage 0; then $PY - <<'PYEOF'
@@ -93,4 +94,19 @@ if stage 8; then
   # Fig. 1 is drawn through Microsoft PowerPoint (Windows only); opt in with EVSET_FRAMEWORK_FIG=1
   if [ "${EVSET_FRAMEWORK_FIG:-0}" = "1" ]; then $PY scripts/make_fig_framework.py; fi
   $PY scripts/make_fig_sota.py; $PY scripts/verify_results.py
+fi
+if stage 9; then
+  bash run_r1_build.sh
+  $PY scripts/r5_linear.py
+  $PY scripts/r6_harm_lr.py
+  $PY scripts/r5_driver.py
+  $PY scripts/r6_driver.py
+  $PY scripts/r7_driver.py
+  $PY scripts/r7_f3_local.py rotor; $PY scripts/r7_f3_local.py pump
+  $PY scripts/r7_sim_theta.py
+  $PY scripts/r1_nuisance_probe.py; $PY scripts/r1_p4_flicker.py; $PY scripts/r1_g4_sim.py
+  $PY scripts/r2_e_null.py; $PY scripts/r2_df_physics.py; $PY scripts/r2_h1_cost.py
+  $PY scripts/r5_b1_strict.py; $PY scripts/r6_summary_strict.py
+  $PY scripts/make_fig_strict.py; $PY scripts/make_fig_physics_r4.py
+  $PY scripts/verify_r4.py
 fi

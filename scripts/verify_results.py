@@ -1,8 +1,11 @@
-"""Recompute the reported numbers from the raw result files in outputs/ and compare them with the values of the paper.
+"""LEGACY verification script for the originally submitted implementation (superseded by scripts/verify_r4.py).
 
-The expected values are the hard-coded numbers below and, for the same-protocol comparison on Rotor (Table 3), every
-cell of the table in results/expected_tables.md. No training and no GPU are needed.
-Each check: (name, recomputed value, expected value, tolerance). Exit code 1 if any check fails.
+For the revised manuscript (strict protocol, Tables 3, 4, 5, 8 and 9 and Sections 4.5-4.6), run:
+    python scripts/verify_r4.py
+
+This script is retained only to verify the numbers of the originally submitted manuscript against
+results/expected_tables_submitted.md and the original shipped result files in outputs/.
+No training and no GPU are needed. Exit code 1 if any check fails.
 usage: python scripts/verify_results.py
 """
 import glob
@@ -112,7 +115,7 @@ chk("gamma set1", bc["saturation"]["Off/set1"]["gamma_lin"], 1.15, 0.01); chk("g
 
 # ---- Table 3 of the paper (same-protocol comparison on Rotor): every cell against a recomputation from outputs/baselines
 import io as _io
-md = _io.open(os.path.join(ROOT, "results", "expected_tables.md"), encoding="utf-8").read()
+md = _io.open(os.path.join(ROOT, "results", "expected_tables_submitted.md"), encoding="utf-8").read()
 if "## Table 3." in md:
     sys.path.insert(0, os.path.join(ROOT, "scripts"))
     import make_fig_sota as MS

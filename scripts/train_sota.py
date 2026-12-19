@@ -5,23 +5,21 @@ held-out domain(s); what differs is the representation, the network and how (or 
 reference is used. Outputs follow outputs/baselines/<tag>/<task>.json (same format as train_baseline_cnn.py).
 
 --method
-  evit        bi-fovea event-frame Transformer (EViT paradigm, Jin et al., Sensors 2025): fine (16 px) and coarse
+  evit        bi-fovea event-frame Transformer (EViT paradigm, Wang et al. Sensors 2025): fine (16 px) and coarse
               (48 px) patch tokens, two encoders, fovea<-periphery cross-attention                     [norm raw|ref]
   snn         spiking CNN with LIF neurons and surrogate gradients over the 8-bin voxel grid
-              (surrogate-gradient training, Neftci et al. 2019; Fang et al. 2021); the reported runs use
-              --snn_readout mem --snn_thr 0.5 --lr 3e-4 (run_sota3.sh)                               [norm raw|ref]
+              (Vibration Vision, Aitsam et al. ECCV-W 2024 / transferable SNN, JAS 2024)               [norm raw|ref]
   evstr       event voxel set Transformer (EVSTr paradigm, Xie et al. 2024): top-K active voxels as a point set with
               (t, y, x, value) features -> ISAB x2 -> PMA                                             [norm raw|ref]
   ssl         self-supervised pre-training + cross-supervision on unlabelled target events (camera-position
               robustness paradigm, Li et al. EAAI 2026): --variant strict (target = healthy reference only,
               our protocol) | relaxed (all unlabelled target windows incl. faults, their protocol)
-  cnn         event-frame CNN (same network as train_baseline_cnn.py), used for the Pump runs   [norm raw|ref]
   tta         event-frame CNN [TII 2023] + test-time normalisation: AdaBN on the healthy reference (deployable),
               AdaBN on the test batch and TENT (transductive); one training, four evaluations
   spec        global event-rate signal -> log-STFT spectrogram -> 2-D CNN (event rate treated as a vibration
               signal: signal-alignment paradigm, Guang et al. EAAI 2025)                               [norm raw|ref]
 
-usage: python scripts/train_sota.py --method evit --kind lodo --seed 0 [--norm raw|ref] [--variant strict|relaxed] [--subset rotor|pump]
+usage: python scripts/train_sota.py --method evit --kind lodo --seed 0 [--norm raw|ref] [--variant strict|relaxed]
 """
 import argparse
 import json
@@ -38,7 +36,8 @@ from sklearn.metrics import f1_score
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.dirname(__file__))
-from evset.eval.protocol import load_rotor_l2_meta, tasks, CLASSES, indomain_split  # noqa: E402
+from evset.eval import protocol as PR  # noqa: E402
+from evset.eval.protocol import load_rotor_l2_meta, tasks, task_masks, train_mask, sibling_domain, CLASSES, indomain_split, inner_val_folds, v2v_folds  # noqa: E402
 from evset.models.evset_net import ISAB, PMA  # noqa: E402
 from train_baseline_cnn import load_all, CNN  # noqa: E402
 from evset.data.registry import PUMP_CLASSES  # noqa: E402
@@ -62,17 +61,21 @@ def spec_data(l2_name="rotor_l2_w1", win_s=1.0):
             X.append(np.log1p(np.abs(S)).astype(np.float16)[None])
         rm, em = f.ref_mask(), f.eval_mask()
         for i in range(len(f.t_start)):
-            meta.append((fi, CLASSES.index(f.label), f.view, f.rpm, int(rm[i]), int(em[i])))
+            meta.append((fi, CLASSES.index(f.label), f.view, f.rpm, int(rm[i]), int(em[i]), f.domain))
     X = np.stack(X); m = np.array(meta, dtype=object)
     return X, dict(file=m[:, 0].astype(int), y=m[:, 1].astype(int), view=m[:, 2].astype(str), rpm=m[:, 3].astype(int),
-                   is_ref=m[:, 4].astype(int).astype(bool), is_eval=m[:, 5].astype(int).astype(bool))
+                   is_ref=m[:, 4].astype(int).astype(bool), is_eval=m[:, 5].astype(int).astype(bool), domain=m[:, 6].astype(str))
+
+
+REF_MEAN = {}   # domain -> mean healthy reference image (filled by ref_subtract; used by the reference-swap control)
 
 
 def ref_subtract(X, M):
     """Deployable healthy-reference normalisation of dense inputs: subtract the domain's mean reference image."""
-    dom = M["domain"]; X = X.astype(np.float32)
+    dom = M["domain"]; X = X.astype(np.float32); REF_MEAN.clear()
     for d in np.unique(dom):
-        X[dom == d] -= X[(dom == d) & M["is_ref"] & (M["y"] == 0)].mean(0)
+        REF_MEAN[d] = X[(dom == d) & M["is_ref"] & (M["y"] == 0)].mean(0)
+        X[dom == d] -= REF_MEAN[d]
     return X.astype(np.float16), dom
 
 
@@ -203,6 +206,65 @@ def predict(model, X, idx, mu, sd, fwd=None, bs=64):
     return torch.cat(preds).numpy()
 
 
+def predict_proba(model, X, idx, mu, sd, fwd=None, bs=64, shift=None):
+    """Class probabilities. shift = (delta, dom_id): delta[dom_id[i]] is added to window i before standardisation, which
+    replaces the window's own healthy reference image by the one of the sibling domain (other recording session)."""
+    model.eval(); out = []
+    with torch.no_grad():
+        for b in range(0, len(idx), bs):
+            ii = idx[b:b + bs]; x = X[ii].float()
+            if shift is not None:
+                x = x + shift[0][shift[1][ii]].float()
+            with torch.autocast("cuda", dtype=torch.bfloat16):
+                o = (fwd or model)((x - mu) / sd)
+            out.append(o.float().softmax(1).cpu())
+    return torch.cat(out).numpy()
+
+
+G2_SPECS = {"ctrl": {}, "thin90": dict(thin=(0.9, 0.9)), "thin70": dict(thin=(0.7, 0.7)), "thin50": dict(thin=(0.5, 0.5)),
+            "thinpos70": dict(thin=(1.0, 0.7)), "noise0p2": dict(noise=0.2), "noise1": dict(noise=1.0), "noise5": dict(noise=5.0),
+            "noise20": dict(noise=20.0), "noise100": dict(noise=100.0), "noise300": dict(noise=300.0),
+            "flick30": dict(flicker=0.3), "flick60": dict(flicker=0.6), "shift1x": dict(shift=(1, 0)), "shift1y": dict(shift=(0, 1)),
+            "shift2x": dict(shift=(2, 0))}
+
+
+def g2_perturb(logx, rep, spec, gen):
+    """Same recording-condition changes as scripts/build_l2.py --thin_* / --noise_hz / --flicker / --shift_patches, applied
+    to the dense count images of the baselines. logx: log1p counts, frames (B, 2, 240, 320) [OFF, ON] or voxel (B, 8, 120, 160).
+    thin = (keep OFF, keep ON); the unsigned voxel grid uses the mean of the two. noise: events per 16 x 16-px patch,
+    polarity and second. flicker: 100 Hz modulated thinning; a 1-s count image (or a 125-ms voxel bin = 12.5 periods)
+    integrates it to a uniform keep probability 1 - flicker / 2. shift: whole 16-px patches, zero fill."""
+    c = torch.expm1(logx.float()).round().clamp(min=0)
+    keep = torch.ones(1, c.shape[1], 1, 1, device=c.device)
+    if "thin" in spec:
+        keep = torch.tensor(spec["thin"], device=c.device).view(1, 2, 1, 1) if rep == "frames" else keep * float(np.mean(spec["thin"]))
+    if "flicker" in spec:
+        keep = keep * (1 - spec["flicker"] / 2)
+    if "thin" in spec or "flicker" in spec:
+        c = torch.binomial(c, keep.expand_as(c).contiguous(), generator=gen)
+    if "noise" in spec:   # sensor pixels per cell: frames 2 x 2 (1 s), voxel 4 x 4 (1/8 s, both polarities)
+        lam = spec["noise"] / 256.0 * (4.0 if rep == "frames" else 16.0 * 2 / 8)
+        c = c + torch.poisson(torch.full_like(c, lam), generator=gen)
+    if "shift" in spec:
+        dx, dy = [v * (8 if rep == "frames" else 4) for v in spec["shift"]]; H, W = c.shape[2:]; y = torch.zeros_like(c)
+        y[:, :, max(dy, 0):H + min(dy, 0), max(dx, 0):W + min(dx, 0)] = c[:, :, max(-dy, 0):H + min(-dy, 0), max(-dx, 0):W + min(-dx, 0)]
+        c = y
+    return torch.log1p(c)
+
+
+def predict_g2(model, X, idx, mu, sd, refimg, rep, spec, fwd=None, bs=64, seed=0):
+    """Class probabilities of windows idx after a recording-condition change. refimg (N-indexable per window, same shape
+    as a window) is the healthy reference image that ref_subtract removed; it stays as recorded."""
+    model.eval(); out = []; gen = torch.Generator(device=X.device); gen.manual_seed(seed)
+    with torch.no_grad():
+        for b in range(0, len(idx), bs):
+            ii = idx[b:b + bs]; r = refimg(ii); x = g2_perturb(X[ii].float() + r, rep, spec, gen) - r
+            with torch.autocast("cuda", dtype=torch.bfloat16):
+                o = (fwd or model)((x - mu) / sd)
+            out.append(o.float().softmax(1).cpu())
+    return torch.cat(out).numpy()
+
+
 def train_supervised(model, X, y_all, tr, mu, sd, args, fwd=None, aug=augment_frames, extra_loss=None):
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.05)
     steps = args.epochs * (len(tr) // args.bs); sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=args.lr, total_steps=max(steps, 1), pct_start=0.1)
@@ -210,8 +272,12 @@ def train_supervised(model, X, y_all, tr, mu, sd, args, fwd=None, aug=augment_fr
         model.train(); perm = np.random.permutation(tr)
         for b in range(0, len(perm) - args.bs + 1, args.bs):
             idx = perm[b:b + args.bs]; x = aug((X[idx].float() - mu) / sd); y = y_all[idx]
+            if getattr(args, "mixup", 0) > 0:   # input mixup, Beta(a, a), random partner of the batch (as REF-EvSet, first submission)
+                lam = float(np.random.beta(args.mixup, args.mixup)); p2 = torch.randperm(len(idx), device=x.device)
+                x = lam * x + (1 - lam) * x[p2]
             with torch.autocast("cuda", dtype=torch.bfloat16):
-                loss = F.cross_entropy((fwd or model)(x).float(), y)
+                out = (fwd or model)(x).float()
+                loss = F.cross_entropy(out, y) if getattr(args, "mixup", 0) <= 0 else lam * F.cross_entropy(out, y) + (1 - lam) * F.cross_entropy(out, y[p2])
                 if extra_loss is not None:
                     loss = loss + extra_loss(model)
             opt.zero_grad(set_to_none=True); loss.backward(); torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0); opt.step(); sched.step()
@@ -238,6 +304,12 @@ def main():
     ap.add_argument("--norm", default="raw", choices=["raw", "ref"]); ap.add_argument("--variant", default="strict", choices=["strict", "relaxed"])
     ap.add_argument("--epochs", type=int, default=20); ap.add_argument("--pre_epochs", type=int, default=30); ap.add_argument("--bs", type=int, default=32); ap.add_argument("--lr", type=float, default=1e-3)
     ap.add_argument("--K", type=int, default=1024); ap.add_argument("--snn_readout", default="spike"); ap.add_argument("--snn_thr", type=float, default=0.5); ap.add_argument("--tag", default=None); ap.add_argument("--only", default=None)
+    ap.add_argument("--swap_ref", default="none", choices=["none", "setting", "speed"], help="also evaluate with the healthy reference image of the sibling domain")
+    ap.add_argument("--mixup", type=float, default=0.0, help="input mixup Beta parameter (0 = off, first submission)")
+    ap.add_argument("--inner_val", action="store_true", help="nested selection: leave-one-source-view-out validation folds inside every outer task")
+    ap.add_argument("--v2v", action="store_true", help="D1: train on one viewpoint, test on another (all ordered pairs)")
+    ap.add_argument("--g2", default=None, help="comma-separated recording-condition changes (see G2_SPECS) applied to the test windows; needs --norm ref")
+    ap.add_argument("--g3", action="store_true", help="Pump: add measured healthy-session difference images to the test windows; needs --norm ref")
     args = ap.parse_args()
     rep = {"evit": "frames", "snn": "voxel", "evstr": "voxel", "ssl": "frames", "tta": "frames", "spec": "spec", "cnn": "frames"}[args.method]
     classes = PUMP_CLASSES if args.subset == "pump" else CLASSES; NC = len(classes)
@@ -249,17 +321,40 @@ def main():
     if args.norm == "ref" and args.method in ("evit", "snn", "evstr", "spec", "cnn"):
         X, dom = ref_subtract(X, M)
     Xg = torch.from_numpy(X).to(DEV); y_all = torch.from_numpy(M["y"]).to(DEV)
+    dl_all = sorted(REF_MEAN); refs_g = None; g3 = None
+    if REF_MEAN and (args.g2 or args.g3):
+        refs_g = torch.from_numpy(np.stack([REF_MEAN[d] for d in dl_all]).astype(np.float32)).to(DEV)
+        dom_ix = torch.tensor([dl_all.index(d) for d in dom], device=DEV)
+        refimg = lambda ii: refs_g[dom_ix[torch.as_tensor(ii, device=DEV)]]
+    if args.g3 and REF_MEAN:
+        # per (angle, speed) cell: mean healthy image of setting 18 minus setting 15 (all windows of the two healthy recordings);
+        # X already has the own-domain reference removed, so the raw mean is restored first
+        views = sorted(set(M["view"])); rpms = sorted(set(int(r) for r in M["rpm"])); cells, fld = [], []
+        for v in views:
+            for r in rpms:
+                mm = []
+                for k in (15, 18):
+                    i = np.where((M["view"] == v) & (M["rpm"] == r) & (M["y"] == 0) & (np.char.find(dom.astype(str), f"_s{k}@") >= 0))[0]
+                    mm.append(Xg[torch.as_tensor(i, device=DEV)].float().mean(0) + refs_g[dl_all.index(dom[i[0]])])
+                cells.append((v, r)); fld.append(mm[1] - mm[0])
+        vi = np.array([views.index(v) for v in M["view"]]); ri = np.array([rpms.index(int(r)) for r in M["rpm"]])
+        g3 = (cells, torch.stack(fld), views, rpms, vi, ri)
+    shift = None
+    if args.swap_ref != "none" and REF_MEAN:
+        dl = sorted(REF_MEAN)
+        delta = np.stack([REF_MEAN[d] - REF_MEAN.get(sibling_domain(d, args.swap_ref), REF_MEAN[d]) for d in dl]).astype(np.float16)
+        shift = (torch.from_numpy(delta).to(DEV), torch.tensor([dl.index(d) for d in dom], device=DEV))
     print(f"{args.method} {args.kind} s{args.seed} norm={args.norm}: loaded {tuple(X.shape)} {X.dtype} on GPU", flush=True)
     suffix = args.variant if args.method == "ssl" else args.norm
     tag = args.tag or f"{args.method}_{suffix}_{args.kind}_s{args.seed}"
     out_dir = os.path.join(ROOT, "outputs", "baselines", tag)
     results = []
-    for tname, is_t in tasks(args.kind):
+    folds = v2v_folds(args.kind, M["view"], M["rpm"], M["domain"]) if args.v2v else inner_val_folds(args.kind, M["view"], M["rpm"], M["domain"]) if args.inner_val else ((n, m, m) for n, m in task_masks(args.kind, M["view"], M["rpm"], M["domain"]))
+    for tname, tmask, excl in folds:
         if args.only and args.only not in tname:
             continue
         torch.manual_seed(args.seed); np.random.seed(args.seed); t0 = time.time()
-        tmask = np.array([is_t(v, r) for v, r in zip(M["view"], M["rpm"])])
-        tr = np.where(~tmask)[0]; te = np.where(tmask & M["is_eval"])[0]
+        tr = np.where(train_mask(excl, M["is_eval"]))[0]; te = np.where(tmask & M["is_eval"])[0]
         if args.kind == "indomain":
             tr, te = indomain_split(M["file"], M["is_eval"], args.seed)
         ys = M["y"][te]
@@ -349,8 +444,33 @@ def main():
                 s2 = np.where(dom[te] == d)[0]; out[s2] = predict(model, Xg, sel, mu, sd)
             variants["tent"] = out
             for name, pv in variants.items():
-                r = evaluate(pv, ys, tname, t0, n_classes=NC); save(os.path.join(ROOT, "outputs", "baselines", f"frames_{name}_{args.kind}_s{args.seed}"), args, r)
-        res = evaluate(preds, ys, tname, t0, dict(idx=te.tolist()), NC); results.append(res); save(out_dir, args, res)
+                r = evaluate(pv, ys, tname, t0, n_classes=NC); save(os.path.join(ROOT, "outputs", "baselines", f"{args.tag}_{name}" if args.tag else f"frames_{name}_{args.kind}_s{args.seed}"), args, r)
+        extra = dict(idx=te.tolist(), domains=np.asarray(M["domain"])[te].tolist(), files=M["file"][te].tolist(),
+                     n_train=int(len(tr)), protocol=PR.PROTOCOL)
+        if args.method in ("evit", "snn", "evstr", "cnn", "spec"):
+            f = (lambda x: model(voxel_to_set(x, args.K, args.norm == "ref"))) if args.method == "evstr" else None
+            pr = predict_proba(model, Xg, te, mu, sd, fwd=f); extra["probs"] = pr.tolist()
+            if shift is not None:
+                ps = predict_proba(model, Xg, te, mu, sd, fwd=f, shift=shift); h = ys == 0
+                extra.update(probs_swap=ps.tolist(), acc_swap=float((ps.argmax(1) == ys).mean()),
+                             healthy_recall_own=float((pr[h].argmax(1) == 0).mean()), healthy_recall_swap=float((ps[h].argmax(1) == 0).mean()))
+                print(f"   swap-ref acc {extra['acc_swap']:.3f} healthy recall own/swap {extra['healthy_recall_own']:.3f}/{extra['healthy_recall_swap']:.3f}", flush=True)
+            hh = ys == 0
+            if args.g2 and refs_g is not None:
+                extra["pert"] = {}
+                for name in args.g2.split(","):
+                    pp = predict_g2(model, Xg, te, mu, sd, refimg, rep, G2_SPECS[name], fwd=f, seed=args.seed)
+                    extra["pert"][name] = pp.tolist()
+                    print(f"   [g2 {name}] acc {(pp.argmax(1) == ys).mean():.3f} healthy recall {(pp[hh].argmax(1) == 0).mean():.3f}", flush=True)
+            if g3 is not None:
+                cells, fld, views, rpms, vi, ri = g3; extra["g3"] = {}
+                for name, dr, dv, sc in [("own", 0, 0, 1.0), ("sp1", 1, 0, 1.0), ("sp2", 2, 0, 1.0), ("ang1", 0, 1, 1.0), ("ang2", 0, 2, 1.0), ("sp1h", 1, 0, 0.5), ("sp2h", 2, 0, 0.5)]:
+                    sel = torch.as_tensor([cells.index((views[(a + dv) % len(views)], rpms[(b + dr) % len(rpms)])) for a, b in zip(vi, ri)], device=DEV)
+                    for sg in (1.0, -1.0):
+                        pp = predict_proba(model, Xg, te, mu, sd, fwd=f, shift=((fld * (sg * sc)).half(), sel)); key = f"{name}{'+' if sg > 0 else '-'}"
+                        extra["g3"][key] = pp.tolist()
+                        print(f"   [g3 {key}] acc {(pp.argmax(1) == ys).mean():.3f} healthy recall {(pp[hh].argmax(1) == 0).mean():.3f}", flush=True)
+        res = evaluate(preds, ys, tname, t0, extra, NC); results.append(res); save(out_dir, args, res)
         del model; torch.cuda.empty_cache()
     print(f"== {tag}: mean acc {np.mean([r['acc'] for r in results]):.3f} min {np.min([r['acc'] for r in results]):.3f} f1 {np.mean([r['f1'] for r in results]):.3f}", flush=True)
 

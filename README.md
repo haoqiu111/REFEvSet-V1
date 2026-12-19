@@ -1,224 +1,210 @@
 # REF-EvSet: Whitened Set Tokens for Reference-Only Event-Camera Fault Diagnosis
 
-Code, result files and figures of the paper *"REF-EvSet: Whitened Set Tokens for Reference-Only Event-Camera Fault
-Diagnosis"* (under review at *Mechanical Systems and Signal Processing*, 2026).
+Code, stored outputs, control-experiment scripts and figures for *"REF-EvSet: Whitened Set Tokens for Reference-Only Event-Camera Fault Diagnosis"* (revised manuscript, under review at *Mechanical Systems and Signal Processing*, 2026).
 
-Event cameras sense machine vibration without contact, but published event-based diagnosis methods are evaluated with
-labelled or fault-containing recordings of the target condition. In deployment, a camera mounted at a new viewpoint or
-a machine running at a new speed provides only a short healthy recording made during commissioning. This repository
-studies that **Reference-Only** protocol: the source domains are labelled, the target domain exposes only the first
-3 s of its healthy recording, and every later window of the target domain must be classified. **REF-EvSet** turns the
-event stream into per-patch order spectra, whitens them by their own shot noise, divides them by the healthy reference
-of the same patch, and classifies the resulting tokens as a permutation-invariant set with a set-attention encoder.
-The representation follows an event-sensor model that is calibrated against a laser Doppler vibrometer. All
-experiments use the public XJTU-DV dataset (subsets Rotor, Pump and Beam).
+Event cameras sense machine vibration without contact, but published event-based diagnosis methods are evaluated with labelled or fault-containing recordings of the target condition. In deployment, a camera mounted at a new viewpoint or a machine running at a new speed provides only a short healthy recording made during commissioning. This repository formalises that **Reference-Only** protocol on the public XJTU-DV benchmark, re-implements eight paradigms under the identical protocol, analyses **REF-EvSet** (shot-noise-whitened per-patch order spectra with a log ratio to the healthy reference and permutation-invariant set aggregation, motivated by a vibrometer-calibrated sensor model), and provides a full suite of **session-confound and applicability-limit controls** (other-session reference tests, nuisance-only probes, time-blocked splits, conformal recalibration, post-reference perturbations, single-source-viewpoint tests, and bearing characteristic-order tests).
 
 ![Framework of REF-EvSet](figures/fig_framework.png)
 
-## Results
+## Quick start: verify the revised manuscript numbers without training
 
-Window accuracy, mean ± standard deviation over 3 seeds, copied from the tables of the paper
-([results/expected_tables.md](results/expected_tables.md) holds Tables 1 to 8 with their notes).
+```bash
+python scripts/verify_r4.py
+```
 
-**Rotor** (4 classes, 3 viewpoints, 2 speeds; Table 3). LOVO: new viewpoint, CS: new speed, LODO: new (viewpoint, speed)
-cell. "+ ref." marks a re-implemented paradigm whose input is the reference-subtracted event representation.
+The verification script recomputes **600 entries** of Tables 3, 4, 5, 8 and 9 (strict protocol) and the statistics quoted in Sections 4.5 and 4.6 directly from the shipped per-run files in `outputs/` and compares them against [paper/tables_r4.md](paper/tables_r4.md) and [paper/numbers_r4.json](paper/numbers_r4.json); it ends with `600/600 checks pass` and writes `outputs/verify_r4.txt` (CPU only, no dataset download needed).
+
+> **Note on `scripts/verify_results.py`:** `scripts/verify_results.py` is the **legacy** verification script from the originally submitted version (checking 125 numbers of the submitted implementation against [results/expected_tables_submitted.md](results/expected_tables_submitted.md)). For the revised manuscript, it is superseded by `scripts/verify_r4.py`.
+
+Figures 3, 4 and 5 of the revised manuscript can also be regenerated directly from the shipped `outputs/` without caches or a GPU:
+
+```bash
+python scripts/make_fig_strict.py
+```
+
+## Summary of key results (strict protocol)
+
+All main comparisons in the revised manuscript use the **strict protocol** (`EVSET_PROTOCOL=v2`): nine 1 s reference windows lying completely inside the first 3 s, a 0.5 s guard, evaluation windows starting at 3.5 s or later, source domains contributing evaluation windows only, causal shaft-frequency tracking, cross-domain mixup partners, and 1 s windows for every method. Full tables (Tables 1–10, including the originally submitted implementation panels for continuity) are collected in [results/expected_tables.md](results/expected_tables.md).
+
+### 1. Rotor: same-protocol comparison (Table 3, strict protocol)
+
+Window accuracy (mean ± sample standard deviation over 10 seeds for the five reference-equipped methods, 3 seeds otherwise). LOVO: held-out viewpoint (3 tasks), CS: held-out speed (2 tasks), LODO: held-out (viewpoint, speed) cell (6 tasks).
 
 | Method | Target data | LOVO | CS | LODO | Mean |
 |---|---|---|---|---|---|
-| EF-CNN + ref. | healthy reference | 0.611 ± 0.060 | 0.589 ± 0.032 | 0.688 ± 0.039 | 0.629 |
-| EVS-T + ref. | healthy reference | 0.730 ± 0.035 | 0.717 ± 0.026 | 0.711 ± 0.026 | 0.719 |
-| BiFovea-T + ref. | healthy reference | 0.712 ± 0.007 | 0.819 ± 0.017 | 0.770 ± 0.008 | 0.767 |
-| SNN + ref. | healthy reference | 0.791 ± 0.006 | 0.782 ± 0.015 | 0.812 ± 0.007 | 0.795 |
-| Linear (deployable baseline) | healthy reference | 0.702 | 0.745 | 0.688 | 0.712 |
-| **REF-EvSet** | healthy reference | 0.786 ± 0.014 | 0.824 ± 0.029 | 0.797 ± 0.025 | **0.802** |
-| Oracle (not deployable) | all target classes | 0.904 | 0.833 | 0.879 | 0.872 |
+| FM-LR [6] | healthy ref. (R) | 0.508 | 0.693 | 0.606 | 0.602 |
+| EF-CNN [4] | none | 0.416 ± 0.032 | 0.600 ± 0.002 | 0.797 ± 0.022 | 0.604 |
+| EF-CNN + ref. | R | 0.615 ± 0.043 | 0.612 ± 0.049 | 0.693 ± 0.042 | 0.640 |
+| SNN [12, 13] | none | 0.389 ± 0.005 | 0.362 ± 0.078 | 0.436 ± 0.059 | 0.396 |
+| SNN + ref. | R | 0.764 ± 0.018 | 0.763 ± 0.014 | 0.777 ± 0.029 | 0.768 |
+| BiFovea-T [5] | none | 0.252 ± 0.040 | 0.681 ± 0.054 | 0.699 ± 0.065 | 0.544 |
+| BiFovea-T + ref. | R | 0.695 ± 0.032 | 0.793 ± 0.033 | 0.756 ± 0.012 | 0.748 |
+| EVS-T [14] | none | 0.356 ± 0.008 | 0.432 ± 0.044 | 0.451 ± 0.052 | 0.413 |
+| EVS-T + ref. | R | 0.768 ± 0.020 | 0.728 ± 0.035 | 0.730 ± 0.022 | 0.742 |
+| SSL-CS [9], healthy-only | R | 0.327 ± 0.025 | 0.433 ± 0.058 | 0.437 ± 0.043 | 0.399 |
+| Linear (deployable baseline) | R | 0.691 | 0.740 | 0.679 | 0.704 |
+| REF-EvSet | R | 0.745 ± 0.019 | 0.794 ± 0.025 | 0.755 ± 0.017 | 0.765 |
+| Linear oracle (not deployable) | all target classes (O) | 0.910 | 0.876 | 0.884 | 0.890 |
 
-REF-EvSet has the highest mean over the three protocols among the deployable methods. On the single protocols the
-strongest reference-subtracted competitors are slightly higher (SNN + ref. on LOVO and LODO, BiFovea-T + ref. on CS);
-these differences are within one standard deviation of REF-EvSet. The raw event-frame CNN has the highest LODO value
-of a deployable method (0.838): in LODO it sees every held-out viewpoint at the other speed, and it is at chance on LOVO
-(0.348). The plain EF-CNN and Vox-CNN rows and FM-LR use 0.5 s windows; all other rows use 1 s windows. The raw (reference-free) versions of the prior
-paradigms and the transductive test-time-adaptation variants are listed in Table 3 of
-[results/expected_tables.md](results/expected_tables.md).
+- **The healthy reference decides accuracy:** paradigms that reach 0.93–1.00 on in-domain random splits drop to 0.22–0.60 without a healthy reference; four paradigms gain 15–37 points once the reference is subtracted.
+- **No single reference-equipped winner on Rotor:** REF-EvSet (0.765) is statistically indistinguishable from SNN + ref. (0.768, p = 0.77), BiFovea-T + ref. (0.748, p = 0.70), and EVS-T + ref. (0.742, p = 0.24) over the 11 tasks, and exceeds EF-CNN + ref. (0.640) in 10 of 11 tasks (p = 0.024).
 
-**Pump** (6 classes, 3 camera angles, 3 speeds, 2 settings; Table 4). HO-S: held-out speed, HO-AS: held-out
-(angle, speed) cell.
+### 2. Pump: four protocol families (Table 4, strict protocol, 10 seeds)
 
-| Method | HO-S | HO-AS |
-|---|---|---|
-| Linear, 1 s (deployable baseline) | 0.843 | 0.856 |
-| EF-CNN + ref. | 0.999 ± 0.000 | 1.000 ± 0.000 |
-| SNN + ref. | 0.948 ± 0.020 | 0.969 ± 0.002 |
-| BiFovea-T + ref. | 0.970 ± 0.003 | 0.974 ± 0.003 |
-| **REF-EvSet** | 0.988 ± 0.005 | 0.994 ± 0.003 |
-| Oracle (not deployable) | 0.961 | 0.966 |
+HO-A: held-out camera angle (−30°, 0°, +30°; 3 tasks); HO-S: held-out drive frequency (20, 30, 40 Hz; 3 tasks); HO-AS: held-out (angle, speed) cell (9 tasks); HO-D: held-out camera distance (15 vs 18 cm; 2 tasks).
 
-Pump is saturated once the healthy reference enters the input: the reference-subtracted event-frame CNN reaches
-0.999 and 1.000 and is above REF-EvSet (0.988 and 0.994). With a held-out camera angle (HO-A) no method
-exceeds 0.56 (REF-EvSet 0.510 ± 0.015, oracle 0.497; Table 4).
+| Method | HO-A | HO-S | HO-AS | HO-D |
+|---|---|---|---|---|
+| Linear | 0.301 | 0.822 | 0.835 | 0.698 |
+| Harmonic features + LR (120 features) | 0.644 | 0.949 | 0.955 | 0.804 |
+| EF-CNN + ref. [4] | 0.491 ± 0.034 | 0.998 ± 0.000 | 0.999 ± 0.000 | 0.951 ± 0.010 |
+| SNN + ref. [12, 13] | 0.492 ± 0.031 | 0.892 ± 0.015 | 0.893 ± 0.012 | 0.809 ± 0.018 |
+| BiFovea-T + ref. [5] | 0.501 ± 0.039 | 0.971 ± 0.004 | 0.975 ± 0.007 | 0.787 ± 0.046 |
+| REF-EvSet | 0.441 ± 0.009 | 0.931 ± 0.023 | 0.973 ± 0.010 | 0.730 ± 0.019 |
+| Linear oracle (not deployable) | 0.506 | 0.962 | 0.962 | 0.833 |
+
+- On Pump, EF-CNN + ref. leads in all three families whose camera angle is seen in training (HO-S, HO-AS, HO-D). On a new camera angle (HO-A), all learned methods fall to 0.44–0.50, below hand-crafted harmonic features with logistic regression (0.644).
+
+### 3. Session-confound controls and applicability limits (Tables 5, 6, 8, 9, 10)
+
+- **Other-session reference (Table 5):** replacing the target healthy reference with a sibling healthy recording causes healthy recall to collapse for every method (REF-EvSet: 0.98–1.00 → 0.000–0.318 on Rotor, 0.14–0.22 on Pump; baselines: 0.00–0.44). Separation between fault classes is largely preserved, ranking of faulty over healthy windows stays at AUROC 0.89–0.96 on Rotor (0.97–0.99 on Pump), and conformal recalibration with 3 healthy windows restores the false-alarm rate to 15–26% (detection rate 84–99%).
+- **Nuisance-only probes (Table 6):** eight recording-level scalars without any vibration spectrum reach 0.69–0.73 on Rotor; a binary patch-occupancy map reaches 0.94–0.95 on Pump HO-S and HO-AS.
+- **Ablations (Table 8, strict protocol):** with a Holm adjustment over the 19 comparisons, only removing the reference (−0.307) remains below 0.05. Per-patch spectra (+0.200 vs patch-averaged 1-D CNN) and permutation-invariant pooling (+0.109 vs Grid CNN) show the largest effect sizes alongside stronger reference-session dependence; set attention, whitening and mixup do not raise accuracy under the strict protocol (whitening is kept for its rate-independent null).
+- **Validity range & pose tolerance (Tables 7, 9):** the whitened null is approximately Exp(1) for 30–3000 events per patch and window on Rotor (30–1000 on Pump); removing 50% of events preserves REF-EvSet healthy recall at 0.98 (vs 0.16 for SNN + ref.), whereas 1 Hz background noise per patch degrades dark patches (accuracy 0.383); camera pose must remain within ~2 px after the reference.
+- **End-to-end cost (Table 10):** 93–157 ms per 1 s window on an RTX 5090 (2.3 ms set encoder; 50–97 ms GPU transfer and patch counting) and 3.0 s on a single CPU thread.
+
+## Repository layout
+
+```
+evset/                          Python package
+  data/dat_reader.py            memory-mapped reader for Prophesee .dat event files
+  data/registry.py              file registry for Rotor / Pump / Beam (data root from EVSET_DATA)
+  data/rotor_dataset.py         in-memory whitened tokens (log SNR), patch event counts, and domain references
+  features/patch_rate.py        level 1: per-patch (16 x 16 px), per-polarity event counts on a fine time grid
+  features/order_tokens.py      level 2: shaft-frequency tracking and exact-order DFT per patch
+  eval/protocol.py              Reference-Only protocols (EVSET_PROTOCOL=v2|v1, EVSET_REF_S, EVSET_REF_POS, HO-D)
+  models/evset_net.py           EvSetNet (order-axis conv, ISAB x 2, PMA, classifier) and ablation aggregators
+  physics/event_sim.py          one-dimensional event-sensor simulator
+  plot_style.py                 unified figure style
+scripts/                        cache builders, training, baselines, revision controls, figures, verification
+  verify_r4.py                  primary verification script for the revised manuscript (600/600 checks)
+  verify_results.py             legacy verification script for the originally submitted implementation (125/125)
+  make_fig_strict.py            regenerates Figs. 3–5 of the revised manuscript from outputs/
+  make_fig_physics_r4.py        regenerates Fig. 6 of the revised manuscript (70/180 lx bias sets + threshold sweep)
+  r1_*.py .. r7_*.py            all revision control, ablation, calibration, perturbation, and order-test scripts
+paper/
+  tables_r4.md                  exported Tables 3, 4, 5, 8 and 9 parsed by scripts/verify_r4.py
+  numbers_r4.json               text-quoted statistics checked by scripts/verify_r4.py
+results/
+  expected_tables.md            Tables 1 to 10 of the revised manuscript with notes
+  expected_tables_submitted.md  Tables 1 to 8 of the originally submitted manuscript (for legacy verify_results.py)
+outputs/
+  evset/                        stored per-run JSONs (strict protocol r1v2/r6v2/r7v2 + submitted runs + seed-0 ckpts)
+  baselines/                    stored per-run JSONs for all re-implemented baselines (strict + submitted)
+  supplement_detail/            per-task / per-family breakdown tables referenced by the Supplementary Material
+  r1_*.txt .. r7_*.txt/.json    summary outputs of all revision control experiments
+  verify_r4.txt                 saved report of scripts/verify_r4.py
+figures/                        all ten figures of the revised manuscript (png + pdf) and editable fig_framework.pptx
+docs/DATA.md                    XJTU-DV data preparation and cache layout
+reproduce.sh, run_*.sh          staged reproduction pipeline and serial GPU queues
+```
+
+### Detailed breakdown tables (`outputs/supplement_detail/`)
+
+Breakdowns summarised by the Supplementary Material and Response Appendix are shipped as Markdown tables in `outputs/supplement_detail/`:
+
+- `S04b_nested_selection_per_task.md` — per-outer-task selected configurations in nested source-domain validation
+- `S11abc_perturbations_rotor_per_family.md` — per-family (LOVO, CS, LODO) post-reference perturbation results on Rotor (strict protocol)
+- `S15c_occlusion_recall_per_class.md` — per-class recall under order occlusion
+- `S18b_ablations_per_task.md` — per-task accuracies for all 19 Rotor ablation variants under the strict protocol
 
 ## Installation
 
-Python 3.12 and a CUDA-capable PyTorch build are required for the cache builders and for training (the training
-scripts use `cuda` and bfloat16 autocast). Verifying the shipped results needs only the CPU.
+Python 3.12 and a CUDA-capable PyTorch build are required for the cache builders and for training (the training scripts use `cuda` and bfloat16 autocast). Running `scripts/verify_r4.py`, `scripts/verify_results.py`, and `scripts/make_fig_strict.py` requires only a CPU.
 
 ```bash
-pip install -r requirements.txt     # install the PyTorch build that matches your CUDA version first if needed
+pip install -r requirements.txt     # install the PyTorch build matching your CUDA version first if needed
 ```
 
-The results were produced with Python 3.12, PyTorch 2.13 (CUDA 13.2), NumPy 2.4, SciPy 1.18, scikit-learn 1.9 and
-Matplotlib 3.10 on one RTX 5090 (Windows 11, Git Bash).
-
-## Quick start: verify the reported numbers without training
-
-```bash
-python scripts/verify_results.py
-```
-
-The script recomputes 125 reported numbers from the raw result files in `outputs/` and compares them with the values
-of the paper; it ends with `125/125 checks pass` and exit code 0. The checks cover every LOVO / CS / LODO cell of
-Table 3, the REF-EvSet row and the 1 s linear and oracle entries of Table 4, the Rotor ablations of Table 7, the
-cross-device and Rotor zero-shot detection entries of Table 5 and the main Beam calibration quantities of Table 6
-(Table 8 and the remaining entries are not part of the automatic check). The in-domain column of
-Table 3 can be recomputed with `python scripts/collect_indomain.py`, and seed-aggregated accuracies of every run with
-`python scripts/collect_results.py` and `python scripts/make_main_table.py`.
+The results were produced with Python 3.12, PyTorch 2.13 (CUDA 13.2), NumPy 2.4, SciPy 1.18, scikit-learn 1.9 and Matplotlib 3.10 on one RTX 5090 (Windows 11, Git Bash). Because of non-deterministic GPU operations, retraining reproduces individual task accuracies within the seed-to-seed variation reported in the paper (median 0.009, up to 0.10 on a single task; task-and-seed mean within 0.003), so `scripts/verify_r4.py` operates on the stored outputs.
 
 ## Data preparation
 
-XJTU-DV is public: X. Li et al., *XJTU-DV: Open-source dynamic vision dataset for non-contact vibration measurement and
-fault diagnosis of mechanical systems*, Chinese Journal of Mechanical Engineering 39:100163, 2026,
-<https://doi.org/10.1016/j.cjme.2025.100163>. Obtain the three archives from the dataset authors and place them in
-the data root; stage 0 of `reproduce.sh` extracts them:
+XJTU-DV is public: X. Li et al., *XJTU-DV: Open-source dynamic vision dataset for non-contact vibration measurement and fault diagnosis of mechanical systems*, Chinese Journal of Mechanical Engineering 39:100163, 2026, <https://doi.org/10.1016/j.cjme.2025.100163>. Obtain the three archives from the dataset authors and place them in the data root (`./data/XJTU-DV`, or override via `EVSET_DATA`):
 
 ```
-data/XJTU-DV/                 data root; override with the environment variable EVSET_DATA
-  XJTU-DV-Rotor.zip           downloaded archives
-  XJTU-DV-Pump.zip
-  XJTU-DV-Beam.zip
-  Rotor/   angle1_Healthy_1000.dat ...   (24 recordings, created by stage 0)
-  Pump/    20HZ_H_15_-30.dat ...         (108 recordings)
-  Beam/    Off_set1_trail1.dat ...       (30 recordings)
-  Beam_LDV/ Off_set1_trail1.txt ...      (30 laser-vibrometer records; override with EVSET_LDV)
+data/XJTU-DV/                 data root (override with EVSET_DATA)
+  XJTU-DV-Rotor.zip           24 recordings (ER-8K bearing, SilkyEvCam 640x480, 15 cm, -30/0/+30 deg, 1000/2000 rpm)
+  XJTU-DV-Pump.zip            108 recordings (ER-16K bearing, SilkyEvCam 640x480, 15/18 cm, -30/0/+30 deg, 20/30/40 Hz)
+  XJTU-DV-Beam.zip            30 impact trials + 30 PSV-400 LDV records (Prophesee 4.1 1280x720, bias Sets 1-3, 70/180 lx)
 ```
 
-Details, file-name conventions and disk requirements are given in [docs/DATA.md](docs/DATA.md). The dataset and the
-reader code of its authors are not redistributed here.
+Details, file-name conventions and cache sizes are documented in [docs/DATA.md](docs/DATA.md). Neither the recordings nor the dataset authors' reader code are redistributed here.
 
-## Full reproduction
+## Protocols and main commands
 
-```bash
-export EVSET_DATA=/path/to/XJTU-DV     # optional, default ./data/XJTU-DV
-export PY=python                       # optional, interpreter used by all shell scripts
-bash reproduce.sh                      # all stages; or: bash reproduce.sh <from> <to>, e.g. bash reproduce.sh 3 4
-```
-
-All GPU jobs run strictly one after the other. Stages are resumable (cache builders skip existing files).
-
-| Stage | Content | Main scripts |
-|---|---|---|
-| 0 | extraction of the `.dat` and LDV files from the archives | inline |
-| 1 | level-1 caches: patch counts at 100 µs (Rotor), 200 µs (Pump), 1 ms (Beam) | `evset/features/patch_rate.py`, `scripts/pump_survey_l1.py` |
-| 2 | level-2 token caches (0.5 / 1 / 2 s Rotor, 0.5 / 1 s Pump, fixed-Hz Rotor) and dense frame / voxel caches | `scripts/build_l2_rotor.py`, `build_l2.py`, `build_frames_rotor.py`, `build_frames_pump.py` |
-| 3 | linear baselines: deployable baseline, oracle and the frequency-map baseline | `scripts/linear_baselines.py`, `linear_v2.py`, `linear_freqmap.py` |
-| 4 | Beam calibration of the sensor model, simulator validation, Fig. 6 | `scripts/beam_physics.py`, `beam_calibration.py`, `sim_validation.py`, `make_fig_physics.py` |
-| 5 | REF-EvSet: configuration selection, 3 seeds on all protocols, Pump, add-ons, split-reference and open-set runs, checkpoints, dense CNN baselines | `scripts/train_evset.py`, `train_baseline_cnn.py` via `run_all.sh` |
-| 6 | cross-device transfer, sub-patch tokens, no-reference ablations, Pump seeds, set-versus-grid and fixed-Hz ablations, cost table | `run_after.sh`, `run_after_b.sh`, `run_harden1.sh`, `run_harden2.sh` |
-| 7 | summary tables, nested selection, open-set and conformal evaluation, Figs. 2, 4, 5, 7 to 10 | `scripts/collect_results.py`, `make_main_table.py`, `nested_selection.py`, `openset_eval.py`, `conformal_eval.py`, `make_fig_*.py` |
-| 8 | same-protocol re-implementations of the prior paradigms, in-domain references, Pump baselines, Table 3 / Fig. 3, verification | `run_sota.sh`, `run_sota2.sh`, `run_sota3.sh`, `run_sota4.sh`, `run_sota5.sh`, `scripts/collect_indomain.py`, `make_fig_sota.py`, `verify_results.py` |
-
-Approximate run time on one RTX 5090, from the time stamps of the original runs: a 30-epoch REF-EvSet run on Rotor
-takes about 2 min (all tokens reside on the GPU); stage 5 takes about 8 h, stage 6 about 6 h and the GPU queues of
-stage 8 about 3 h, i.e. about 17 h of training in total. The level-1 caches are built at about 2 s per
-Rotor recording on the GPU; the Pump level-1 cache is built on the CPU. The caches occupy about 66 GB.
-
-Notes on a reproduction from scratch:
-
-- `run_sota3.sh` re-runs the EVS-T and SNN baselines with their final settings and overwrites the corresponding
-  results of `run_sota.sh`; the numbers of the paper are those of `run_sota3.sh`.
-- Retrained models can differ slightly from the shipped ones (GPU non-determinism, library versions);
-  `verify_results.py` then lists the deviating checks.
-- The trained checkpoints of the seed-0 LODO and LOVO models (`outputs/evset/ckpt_lodo_s0/*.pt`,
-  `outputs/evset/ckpt_lovo_s0/*.pt`, 9 files, 31 MB) are part of the repository. They regenerate Figs. 9 and 10
-  without retraining; phase E of `run_all.sh` retrains them.
-
-## Protocols
-
-Every recording is split in time: the first 3 s are the reference segment, a 0.5 s guard follows, and the remainder
-is the evaluation segment (1 s windows, 0.25 s hop). A domain is a (viewpoint, speed) pair, extended by the operating
-setting on Pump. Source domains contribute all windows with labels; the target domain contributes only the reference
-segment of its healthy recording, and all evaluation windows of the target domain are test windows.
+Set `EVSET_PROTOCOL=v2` (default) for the strict protocol or `EVSET_PROTOCOL=v1` for the originally submitted implementation. Optional controls: `EVSET_REF_S` (reference duration in seconds, default `3.0`) and `EVSET_REF_POS=start|end`.
 
 | Family | Rotor (`--kind`) | Pump (`--kind`, with `--subset pump`) |
 |---|---|---|
 | held-out viewpoint / camera angle | LOVO, 3 tasks (`lovo`) | HO-A, 3 tasks (`pump_lovo`) |
 | held-out speed | CS, 2 tasks (`cs`) | HO-S, 3 tasks (`pump_cs`) |
 | held-out (viewpoint, speed) cell | LODO, 6 tasks (`lodo`) | HO-AS, 9 tasks (`pump_lodo`) |
+| held-out camera distance (15 vs 18 cm) | — | HO-D, 2 tasks (`pump_hoset`) |
 
-`--kind indomain` is the in-domain reference of the published methods (random 70/30 split of the evaluation windows
-of every recording). Two brackets accompany every learned method: the deployable linear baseline (healthy-reference
-standardisation) and the oracle (class-balanced standardisation with target-domain statistics, not deployable).
-
-The reported REF-EvSet configuration is
+Training REF-EvSet under the strict protocol (using causal order-token caches `rotor_l2_w1c` / `pump_l2_w1c`):
 
 ```bash
-python scripts/train_evset.py --kind lodo --seed 0 --l2 rotor_l2_w1 --win 1.0 --mixup 0.4 --no-rcn                    # Rotor
-python scripts/train_evset.py --subset pump --l2 pump_l2_w1 --win 1.0 --kind pump_lodo --seed 0 --epochs 20 --mixup 0.4 --no-rcn   # Pump
+EVSET_PROTOCOL=v2 python scripts/train_evset.py --kind lodo --seed 0 --l2 rotor_l2_w1c --win 1.0 --mixup 0.4 --no-rcn --mix_mode crossdom --swap_ref
+EVSET_PROTOCOL=v2 python scripts/train_evset.py --subset pump --l2 pump_l2_w1c --win 1.0 --kind pump_lodo --seed 0 --epochs 20 --mixup 0.4 --no-rcn --mix_mode crossdom --swap_ref
 ```
 
-Results are written to `outputs/evset/<tag>/<task>.json`.
+### Revision control and analysis scripts
 
-## Re-implemented baselines
+| Script | Experiment / analysis | Output |
+|---|---|---|
+| `scripts/r5_driver.py`, `r5_linear.py`, `r5_b1_strict.py` | Strict-protocol 10-seed benchmark, raw/TTA/SSL baselines, linear & class-balanced oracle | `outputs/r5_b1_strict.txt`, `r5_linear_*.json` |
+| `scripts/r6_driver.py`, `r6_summary_strict.py`, `r6_harm_lr.py` | Strict-protocol Table 8 ablations, Table 9 post-reference perturbations, single-source-viewpoint (`v2v`), Pump Harmonic+LR | `outputs/r6_strict_summary.txt`, `r6_harm_lr_*.json` |
+| `scripts/r7_driver.py`, `r7_f3_local.py`, `r7_sim_theta.py` | Strict Pump HO-A `(x,y)` ablation, local-control bearing characteristic-order & sub-synchronous test, simulator threshold sweep | `outputs/r7_f3_{pump,rotor}.txt`, `r7_sim_theta.json` |
+| `scripts/r1_nuisance_probe.py`, `r1_p4_flicker.py`, `r1_g4_sim.py` | Table 6 nuisance-only probes, 100 Hz flicker & phase coherence, 1-D multi-installation simulation | `outputs/r1_p4_flicker.txt`, `r1_g4_sim.txt` |
+| `scripts/r2_e_null.py`, `r2_c5_calib.py`, `r2_review_fixes.py`, `r2_df_physics.py` | Shot-noise null validity range & ratio bias, conformal recalibration (`n=1,2,3,5`), rank-one gain correlation | `outputs/r2_e_null.txt`, `r6_review_fixes_r1v2.txt`, `r2_df_physics.txt` |
+| `scripts/r2_h1_cost.py`, `r3_a6_xdev.py`, `r4_a6_harm.py`, `r4_driver.py` | Table 10 end-to-end GPU/CPU timing, cross-device transfer & training-free harmonic score, nested source-domain selection | `outputs/r4_h1_cost.txt`, `r4_a6_harm_*.txt`, `r6_b3_summary.txt` |
+| `scripts/verify_r4.py` | Recomputes 600 entries of Tables 3, 4, 5, 8, 9 and Sections 4.5–4.6 from `outputs/` | `outputs/verify_r4.txt` |
 
-All baselines are trained on the same source windows and evaluated on the same target windows, with 3 seeds.
-Results are written to `outputs/baselines/<tag>/<task>.json`; the queues are `run_all.sh`, `run_after_b.sh`,
-`run_harden1.sh` (dense CNNs) and `run_sota*.sh` (all other paradigms).
+## Full reproduction
 
-| Name in the paper | Command |
-|---|---|
-| EF-CNN, EF-CNN + ref. (event-frame CNN) | `scripts/train_baseline_cnn.py --rep frames --norm raw\|ref --epochs 20` |
-| Vox-CNN (voxel-grid CNN) | `scripts/train_baseline_cnn.py --rep voxel --norm raw --epochs 20` |
-| EF-CNN + AdaBN-R, + AdaBN-T, + TENT | `scripts/train_sota.py --method tta` (one training, three test-time variants) |
-| SNN, SNN + ref. (spiking CNN) | `scripts/train_sota.py --method snn --norm raw\|ref --snn_readout mem --snn_thr 0.5 --lr 3e-4` |
-| Spec-CNN, Spec-CNN + ref. (global-rate spectrogram CNN) | `scripts/build_global_rate.py`, then `scripts/train_sota.py --method spec --norm raw\|ref` |
-| BiFovea-T, BiFovea-T + ref. (bi-fovea event Transformer) | `scripts/train_sota.py --method evit --norm raw\|ref` |
-| EVS-T, EVS-T + ref. (event voxel set Transformer) | `scripts/train_sota.py --method evstr --norm raw\|ref` |
-| SSL-CS, strict / relaxed (self-supervised pre-training + cross-supervision) | `scripts/train_sota.py --method ssl --variant strict\|relaxed` |
-| Linear, Oracle | `L2_NAME=rotor_l2_w1 L2_WIN=1.0 python scripts/linear_v2.py` (feature `snr_refratio`, normalisation `healthy-ref` / `oracle`) |
-| FM-LR (per-pixel frequency map + logistic regression) | `scripts/linear_freqmap.py` |
-| Pump: EF-CNN + ref., SNN + ref., BiFovea-T + ref. | `scripts/train_sota.py --subset pump --method cnn\|snn\|evit --norm ref --kind pump_lodo\|pump_cs\|pump_lovo` |
+```bash
+export EVSET_DATA=/path/to/XJTU-DV     # optional, default ./data/XJTU-DV
+export PY=python                       # optional, interpreter used by shell scripts
+bash reproduce.sh 0 8                  # originally submitted implementation stages (0–8)
+bash reproduce.sh 9 9                  # strict-protocol revision controls, figures 3–6, and verify_r4.py
+```
 
-Add `--kind lovo|cs|lodo|indomain --seed 0|1|2` to the training commands. `train_baseline_cnn.py` reads the caches
-`rotor_l2` / `rotor_frames` (0.5 s windows) by default, and `train_sota.py` reads `rotor_l2_w1` / `rotor_frames_w1`
-(1 s windows).
+See [reproduce.sh](reproduce.sh) for stage details. All GPU jobs run strictly one after the other and stages are resumable.
 
 ## Figures
 
-| Figure | File | Script | Inputs |
+| Figure | File (`figures/`) | Script | Inputs |
 |---|---|---|---|
-| 1 | `fig_framework` | `scripts/make_fig_framework.py` | Rotor caches; optional, see below |
+| 1 | `fig_framework` | `scripts/make_fig_framework.py` | Rotor caches; PowerPoint on Windows (optional; editable `fig_framework.pptx`) |
 | 2 | `fig_protocol` | `scripts/make_fig_protocol.py` | `cache/rotor_frames` |
-| 3 | `fig_sota` | `scripts/make_fig_sota.py` | `outputs/` only |
-| 4 | `fig_cells_lodo` | `scripts/make_fig_cells.py` | `outputs/` only |
-| 5 | `fig_pump` | `scripts/make_fig_pump.py` | `outputs/` only |
-| 6 | `fig_physics` | `scripts/make_fig_physics.py` | Beam level-1 cache, LDV files, `cache/rotor_l2` |
+| 3 | `fig_sota` | `scripts/make_fig_strict.py` | `paper/tables_r4.md` only |
+| 4 | `fig_cells_lodo` | `scripts/make_fig_strict.py` | `outputs/` only |
+| 5 | `fig_pump` | `scripts/make_fig_strict.py` | `outputs/` only |
+| 6 | `fig_physics` | `scripts/make_fig_physics_r4.py` | Beam level-1 cache, LDV files, `cache/rotor_l2`, `outputs/r7_sim_theta.json` |
 | 7 | `fig_whitening` | `scripts/make_fig_whitening.py` | `cache/rotor_l2`, `outputs/` |
-| 8 | `fig_comb` | `scripts/build_class_snr_maps.py`, then `scripts/make_fig_comb.py` | `cache/rotor_l1`, `cache/rotor_l2` |
-| 9 | `fig_tsne` | `scripts/make_fig_tsne.py` | checkpoints, `cache/rotor_l2_w1` |
-| 10 | `fig_attention_lodo_angle3_2000` | `EVSET_DEVICE=cpu python scripts/make_fig_attention.py ckpt_lodo_s0 lodo_angle3_2000` | checkpoints, `cache/rotor_l2_w1` |
-
-Figures 3, 4 and 5 can be regenerated from the shipped result files alone; the other figures need the caches of
-stages 1 and 2. `scripts/make_fig_framework.py` draws Fig. 1 as native PowerPoint shapes with `python-pptx` and lets
-Microsoft PowerPoint render the pdf and png through `pywin32`; it therefore needs Windows with PowerPoint installed
-and is optional (`EVSET_FRAMEWORK_FIG=1 bash reproduce.sh 8 8`). The editable drawing is `figures/fig_framework.pptx`.
+| 8 | `fig_comb` | `scripts/build_class_snr_maps.py`, `make_fig_comb.py` | `cache/rotor_l1`, `cache/rotor_l2` |
+| 9 | `fig_tsne` | `scripts/make_fig_tsne.py` | shipped seed-0 checkpoints, `cache/rotor_l2_w1` |
+| 10 | `fig_attention_lodo_angle3_2000` | `EVSET_DEVICE=cpu python scripts/make_fig_attention.py ckpt_lodo_s0 lodo_angle3_2000` | shipped seed-0 checkpoints, `cache/rotor_l2_w1` |
 
 ## Citation
 
-The paper is under review. Until it is published, please cite it as
+The revised manuscript is under review at *Mechanical Systems and Signal Processing*. Until publication, please cite it as:
 
 ```bibtex
-@unpublished{refevset2026,
+@unpublished{yao2026refevset,
   title  = {{REF-EvSet}: Whitened Set Tokens for Reference-Only Event-Camera Fault Diagnosis},
-  author = {Author names to be added},
+  author = {Yao, Jun and Guo, Zhilin and Xie, Jiang and OuYang, Hongjia and Yang, Zongyu and Shi, Zhongbing and Chen, Qingchuan},
   note   = {Under review at Mechanical Systems and Signal Processing},
   year   = {2026}
 }
@@ -226,11 +212,8 @@ The paper is under review. Until it is published, please cite it as
 
 ## License
 
-The code is released under the [MIT License](LICENSE). The XJTU-DV dataset is not part of this repository and remains
-subject to the terms of its authors.
+The code is released under the [MIT License](LICENSE). The XJTU-DV dataset is not part of this repository and remains subject to the terms of its authors.
 
 ## Acknowledgement
 
-We thank the authors of XJTU-DV for making the dataset public: X. Li, S. Yu, X. Chen, Y. Lei, B. Yang and N. Li,
-*XJTU-DV: Open-source dynamic vision dataset for non-contact vibration measurement and fault diagnosis of mechanical
-systems*, Chinese Journal of Mechanical Engineering 39:100163, 2026, <https://doi.org/10.1016/j.cjme.2025.100163>.
+We thank the authors of XJTU-DV for making the dataset public: X. Li, S. Yu, X. Chen, Y. Lei, B. Yang and N. Li, *XJTU-DV: Open-source dynamic vision dataset for non-contact vibration measurement and fault diagnosis of mechanical systems*, Chinese Journal of Mechanical Engineering 39:100163, 2026, <https://doi.org/10.1016/j.cjme.2025.100163>.

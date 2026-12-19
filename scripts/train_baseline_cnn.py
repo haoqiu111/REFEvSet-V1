@@ -19,7 +19,7 @@ import torch.nn.functional as F
 from sklearn.metrics import f1_score
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from evset.eval.protocol import load_rotor_l2_meta, tasks, CLASSES, indomain_split  # noqa: E402
+from evset.eval.protocol import load_rotor_l2_meta, tasks, CLASSES, indomain_split, train_mask, PROTOCOL  # noqa: E402
 
 ROOT = os.path.join(os.path.dirname(__file__), "..")
 
@@ -88,7 +88,7 @@ def main():
     for tname, is_t in tasks(args.kind):
         torch.manual_seed(args.seed); np.random.seed(args.seed)
         tmask = np.array([is_t(v, r) for v, r in zip(M["view"], M["rpm"])])
-        tr = np.where(~tmask)[0]; te = np.where(tmask & M["is_eval"])[0]
+        tr = np.where(train_mask(tmask, M["is_eval"]))[0]; te = np.where(tmask & M["is_eval"])[0]   # v1: all source windows (as submitted)
         if args.kind == "indomain":
             tr, te = indomain_split(M["file"], M["is_eval"], args.seed)
         Xt = torch.from_numpy(X)
@@ -125,7 +125,7 @@ def main():
         print(f"[{tname}] acc {acc:.3f} f1 {f1:.3f} per-class {np.round(per_class, 2)} {time.time() - t0:.0f}s", flush=True)
         results.append(dict(task=tname, acc=acc, f1=f1, per_class=per_class, preds=preds.tolist(), ys=ys.tolist(), idx=te.tolist()))
         with open(os.path.join(out_dir, re.sub(r"[^\w.-]", "_", tname) + ".json"), "w") as fh:
-            json.dump(dict(args=vars(args), **results[-1]), fh)
+            json.dump(dict(args=vars(args), protocol=PROTOCOL, n_train=int(len(tr)), **results[-1]), fh)
     print(f"== {tag}: mean acc {np.mean([r['acc'] for r in results]):.3f} min {np.min([r['acc'] for r in results]):.3f} "
           f"f1 {np.mean([r['f1'] for r in results]):.3f}")
 
